@@ -1,6 +1,6 @@
 # Minescript scripts
 
-Python scripts for Minecraft, run in-game through the [Minescript](https://minescript.net/) mod. Most of them automate farming on Hypixel SkyBlock. A few are general tools: a script launcher, a chat logger, a route recorder and an entity/block inspector.
+Python scripts for Minecraft, run in-game through the Minescript mod. Most of them automate farming on Hypixel SkyBlock. A few are general tools: a script launcher, a chat logger, a route recorder and an entity/block inspector.
 
 Script status was last checked on 2026-12-27 against Minecraft 26.2 and Minescript 5.0b11.
 
