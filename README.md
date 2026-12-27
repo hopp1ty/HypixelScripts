@@ -20,10 +20,10 @@ You run these at your own risk.
 | What | Version in use | Notes |
 |---|---|---|
 | Minecraft Java Edition | 26.2 | This Minescript build only accepts 26.2 |
-| Fabric Loader https://fabricmc.net/use/installer/ | 0.19.3 | 0.19.3 or newer |
-| Fabric API https://modrinth.com/mod/fabric-api | 0.158.0+26.2 | Needed by Minescript and `scriptHome` |
-| Minescript https://modrinth.com/mod/minescript | 5.0b11 (Fabric, 26.2) | Goes in `.minecraft\mods` |
-| Java https://www.java.com/en/download/manual.jsp | 25 or newer | The official launcher normally supplies this |
+| [Fabric Loader](https://fabricmc.net/use/installer/) | 0.19.3 | 0.19.3 or newer |
+| [Fabric API](https://modrinth.com/mod/fabric-api) | 0.158.0+26.2 | Needed by Minescript and `scriptHome` |
+| [Minescript](https://modrinth.com/mod/minescript) | 5.0b11 (Fabric, 26.2) | Goes in `.minecraft\mods` |
+| [Java](https://www.java.com/en/download/manual.jsp) | 25 or newer | The official launcher normally supplies this |
 | Python | 3.13 | Needed by every `.py` script |
 
 No `pip` packages are needed. `scriptHomeWindow.py` uses `tkinter`, which comes with the standard Windows Python installer.
