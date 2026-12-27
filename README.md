@@ -20,10 +20,10 @@ You run these at your own risk.
 | What | Version in use | Notes |
 |---|---|---|
 | Minecraft Java Edition | 26.2 | This Minescript build only accepts 26.2 |
-| Fabric Loader | 0.19.3 | 0.19.3 or newer |
-| Fabric API | 0.158.0+26.2 | Needed by Minescript and `scriptHome` |
-| Minescript | 5.0b11 (Fabric, 26.2) | Goes in `.minecraft\mods` |
-| Java | 25 or newer | The official launcher normally supplies this |
+| Fabric Loader https://fabricmc.net/use/installer/ | 0.19.3 | 0.19.3 or newer |
+| Fabric API https://modrinth.com/mod/fabric-api | 0.158.0+26.2 | Needed by Minescript and `scriptHome` |
+| Minescript https://modrinth.com/mod/minescript | 5.0b11 (Fabric, 26.2) | Goes in `.minecraft\mods` |
+| Java https://www.java.com/en/download/manual.jsp | 25 or newer | The official launcher normally supplies this |
 | Python | 3.13 | Needed by every `.py` script |
 
 No `pip` packages are needed. `scriptHomeWindow.py` uses `tkinter`, which comes with the standard Windows Python installer.
@@ -33,17 +33,17 @@ Skyblocker, SkyHanni and the other installed mods are not required.
 ## Setup
 
 1. Install Fabric Loader for Minecraft 26.2.
-2. Put the Fabric API and Minescript `.jar` files in `%APPDATA%\.minecraft\mods`.
-3. Install Python 3.13.
-4. Put this folder's contents in `%APPDATA%\.minecraft\minescript`. Keep the scripts together, because several import each other.
-5. Edit `config.txt` so it points to your Python:
+3. Put the Fabric API and Minescript `.jar` files in `%APPDATA%\.minecraft\mods`.
+4. Install Python 3.13.
+5. Put this folder's contents in `%APPDATA%\.minecraft\minescript`. Keep the scripts together, because several import each other.
+6. Edit `config.txt` so it points to your Python:
 
    ```text
    python="C:\Path\To\Python313\python.exe"
    ```
 
-6. Edit `LOG_DIR` near the top of `chatlog.py`. It is a fixed path that includes the original Windows username, so it must be changed on another PC.
-7. Start the Fabric 26.2 profile and join a world.
+7. Edit `LOG_DIR` near the top of `chatlog.py`. It is a fixed path that includes the original Windows username, so it must be changed on another PC.
+8. Start the Fabric 26.2 profile and join a world.
 
 `system\` belongs to Minescript. Don't edit or delete it.
 
