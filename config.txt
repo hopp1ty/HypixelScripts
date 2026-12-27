@@ -1,0 +1,3 @@
+# Lines starting with "#" are ignored.
+
+python="C:\Users\ththp\AppData\Local\Programs\Python\Python313\python.exe"

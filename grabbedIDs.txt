@@ -1,0 +1,5 @@
+Grabbed 2026-12-05 12:44:45 around (-734, 5, -297)
+
+ENTITIES (4)
+entity.minecraft.enderman	name=Enderman	id=1773978	uuid=b726a807-16fc-92ac-8996-a3f74252d5e8	pos=-734.15,5.00,-298.44	health=1024.0
+entity.minecraft.enderman	name=Enderman	id=1775491	uuid=01c64459-2974-ddf6-dbd9-7bcdf9413be8	pos=-734.72,6.00,-299.50	health=1024.0

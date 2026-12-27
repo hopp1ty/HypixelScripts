@@ -1,0 +1,1004 @@
+# scriptHome - in-game launcher menu for Minescript scripts.
+#
+# Type  \scriptHome  in chat and a menu opens on screen (like SkyHanni / Skyblocker
+# config screens). Pick a script from the dropdown and press Start. Starting a script
+# first stops whatever is already running (toggle "Stop others first"), so you can switch
+# from ghostFarm to zealotFarm without relogging. Esc or Done closes the menu; scripts
+# you started keep running.
+#
+# Stopping a script:
+#   - scripts that use scripthome_link.py (ghostFarm, zealotFarm) are asked to exit
+#     cleanly: farming stops, keys are released, the chat log is closed.
+#   - any other script (or one that doesn't exit within STOP_TIMEOUT) is killed with
+#     \killjob, then all movement/attack keys are released so nothing stays held.
+#
+# Entity target: opens a second page listing entities to farm - mobs loaded near you
+# right now (with their SkyBlock nametag), known SkyBlock mobs, and every Minecraft
+# entity type. Search filters the list. Pick one and press Confirm to set GHOST_TYPE in
+# both ghostFarm.py and zealotFarm.py (running copies pick it up after a restart).
+# Back returns to the main menu.
+#
+# This is a Pyjinn script (.pyj): Minescript runs it inside the game, so it can open a
+# real Minecraft screen. It needs Fabric API (used to add buttons to the screen).
+# The old desktop-window version is scriptHomeWindow.py.
+
+from system.pyj.minescript import *
+
+Minecraft = JavaClass("net.minecraft.client.Minecraft")
+AlertScreen = JavaClass("net.minecraft.client.gui.screens.AlertScreen")
+Screens = JavaClass("net.fabricmc.fabric.api.client.screen.v1.Screens")
+Button = JavaClass("net.minecraft.client.gui.components.Button")
+OnPress = JavaClass("net.minecraft.client.gui.components.Button$OnPress")
+EditBox = JavaClass("net.minecraft.client.gui.components.EditBox")
+StringWidget = JavaClass("net.minecraft.client.gui.components.StringWidget")
+Tooltip = JavaClass("net.minecraft.client.gui.components.Tooltip")
+Component = JavaClass("net.minecraft.network.chat.Component")
+ChatFormatting = JavaClass("net.minecraft.ChatFormatting")
+Runnable = JavaClass("java.lang.Runnable")
+Consumer = JavaClass("java.util.function.Consumer")
+File = JavaClass("java.io.File")
+FileWriter = JavaClass("java.io.FileWriter")
+Files = JavaClass("java.nio.file.Files")
+System = JavaClass("java.lang.System")
+FabricLoader = JavaClass("net.fabricmc.loader.api.FabricLoader")
+BuiltInRegistries = JavaClass("net.minecraft.core.registries.BuiltInRegistries")
+UTF_8 = JavaClass("java.nio.charset.StandardCharsets").UTF_8
+
+STOP_TIMEOUT = 6000     # ms to wait for a script to exit on its own before killing it
+JOBS_EVERY = 500        # ms between running-job refreshes
+MAX_JOB_ROWS = 5        # most running jobs listed at once
+
+# .py/.pyj files in the folder that are helpers/libraries, not scripts to launch
+EXCLUDE = ["scripthome", "scripthomewindow", "scripthome_link", "chatlog", "lib_nbt",
+           "minescript_plus"]
+
+# Scripts whose GHOST_TYPE line the Entity target page rewrites
+FARM_SCRIPTS = ["ghostFarm", "zealotFarm"]
+NEARBY_RADIUS = 48      # blocks; how far the "Nearby" section looks for entities
+
+# SkyBlock mobs and the vanilla entity type each one really is. (The SkyBlock name is
+# just a nametag on an armor stand above a vanilla mob; the scripts target the vanilla
+# type.) If a mob isn't here or looks wrong, stand near it and use the Nearby section.
+SKYBLOCK_MOBS = [
+    # Hub / Graveyard / Ruins
+    ("Zombie (Graveyard)", "zombie"), ("Zombie Villager", "zombie_villager"),
+    ("Crypt Ghoul", "zombie"), ("Golden Ghoul", "zombie"), ("Wolf (Ruins)", "wolf"),
+    ("Old Wolf", "wolf"), ("Pack Spirit", "wolf"), ("Soul of the Alpha", "wolf"),
+    # Farming islands / Garden
+    ("Chicken", "chicken"), ("Cow", "cow"), ("Pig", "pig"), ("Sheep", "sheep"),
+    ("Rabbit", "rabbit"), ("Mushroom Cow", "mooshroom"), ("Garden Pest", "silverfish"),
+    # Spider's Den
+    ("Spider", "spider"), ("Cave Spider", "cave_spider"), ("Dasher Spider", "spider"),
+    ("Splitter Spider", "spider"), ("Voracious Spider", "spider"),
+    ("Weaver Spider", "spider"), ("Gravel Skeleton", "skeleton"), ("Rain Slime", "slime"),
+    ("Arachne's Keeper", "cave_spider"),
+    # The End
+    ("Zealot", "enderman"), ("Special Zealot", "enderman"), ("Enderman (End)", "enderman"),
+    ("Voidling Fanatic", "enderman"), ("Voidling Extremist", "enderman"),
+    ("Obsidian Defender", "wither_skeleton"), ("Watcher", "skeleton"),
+    ("Endermite", "endermite"), ("Nest Endermite", "endermite"),
+    ("Ender Dragon", "ender_dragon"),
+    # Deep Caverns
+    ("Lapis Zombie", "zombie"), ("Redstone Pigman", "zombified_piglin"),
+    ("Emerald Slime", "slime"), ("Miner Zombie", "zombie"), ("Miner Skeleton", "skeleton"),
+    ("Sneaky Creeper", "creeper"),
+    # Dwarven Mines / Glacite
+    ("Ghost (Dwarven Mines)", "creeper"), ("Goblin", "zombie"), ("Ice Walker", "zombie"),
+    ("Treasure Hoarder", "zombie"), ("Powder Ghast", "ghast"),
+    # Crystal Hollows
+    ("Automaton", "iron_golem"), ("Team Treasurite", "zombie"), ("Thyst", "endermite"),
+    ("Sludge", "slime"), ("Yog", "magma_cube"),
+    # Crimson Isle
+    ("Blaze", "blaze"), ("Smoldering Blaze", "blaze"), ("Millennia-Aged Blaze", "blaze"),
+    ("Magma Cube", "magma_cube"), ("Ghast", "ghast"), ("Wither Skeleton", "wither_skeleton"),
+    ("Vanquisher", "wither_skeleton"), ("Flaming Spider", "spider"),
+    ("Mushroom Bull", "mooshroom"),
+    # Slayer bosses
+    ("Revenant Horror", "zombie"), ("Tarantula Broodfather", "spider"),
+    ("Sven Packmaster", "wolf"), ("Voidgloom Seraph", "enderman"),
+    ("Inferno Demonlord", "blaze"),
+    # Fishing
+    ("Sea Walker", "zombie"), ("Squid", "squid"), ("Night Squid", "squid"),
+    ("Sea Guardian", "guardian"), ("Guardian Defender", "guardian"), ("Sea Witch", "witch"),
+]
+
+mc = Minecraft.getInstance()
+SCRIPT_DIR = FabricLoader.getInstance().getGameDir().resolve("minescript").toFile()
+FLAG_DIR = File(SCRIPT_DIR, ".scripthome")       # shared with scripthome_link.py
+SETTINGS = File(FLAG_DIR, "settings_ingame.txt")
+OPEN_FLAG = File(FLAG_DIR, "open_menu")
+
+state = {
+    "my_id": None,
+    "listener": None,
+    "screen": None,          # our open screen (None = menu closed)
+    "built_size": "",        # "WxH" the widgets were laid out for
+    "ours": [],              # widgets we added (to spot a re-init that wiped them)
+    "args_box": None,
+    "want_open": False,
+    "open_req_t": 0,
+    "scripts": [],
+    "info": {},              # script name -> (description, supports clean exit)
+    "selected": "",
+    "args": "",
+    "stop_others": True,
+    "dropdown": False,
+    "status": "Ready.",
+    "status_w": None,
+    "jobs": [],
+    "jobs_key": "",
+    "jobs_t": 0,
+    "stop_queue": [],        # job ids waiting to be stopped
+    "stop_cur": None,        # dict for the job being stopped right now
+    "start_req": None,       # (name, args) to start once the stops are done
+    # Entity target page
+    "page": "main",          # "main" or "entity"
+    "search": "",
+    "search_box": None,
+    "focus_search": False,   # put the cursor in the search box on the next layout
+    "ent_page": 0,
+    "ent_sel": None,         # (label, entity type) picked in the list
+    "nearby": [],            # [(label, entity type, count)] from the last scan
+    "targets": {},           # farm script -> current GHOST_TYPE
+    "all_types": [],         # every entity type id in the game
+}
+
+
+# ---------------------------------------------------------------- small helpers
+def text(s, color=None):
+    c = Component.literal(str(s))
+    if color is not None:
+        c = c.withStyle(color)
+    return c
+
+
+def strip_ext(f):
+    if f.endswith(".pyj"):
+        return f[0:len(f) - 4]
+    if f.endswith(".py"):
+        return f[0:len(f) - 3]
+    return None
+
+
+def set_status(msg):
+    state["status"] = msg
+    w = state["status_w"]
+    if w is not None:
+        w.setMessage(text(msg, ChatFormatting.YELLOW))
+
+
+def write_file(f, content):
+    FLAG_DIR.mkdirs()
+    w = FileWriter(f, UTF_8)
+    w.write(content)
+    w.close()
+
+
+def quit_flag(job_id):
+    return File(FLAG_DIR, "quit_" + str(job_id))
+
+
+def release_keys():
+    player_press_forward(False)
+    player_press_backward(False)
+    player_press_left(False)
+    player_press_right(False)
+    player_press_jump(False)
+    player_press_sprint(False)
+    player_press_sneak(False)
+    player_press_attack(False)
+    player_press_use(False)
+
+
+# ---------------------------------------------------------------- settings
+def load_settings():
+    if not SETTINGS.exists():
+        return
+    try:
+        for line in Files.readAllLines(SETTINGS.toPath()):
+            parts = str(line).split("=")
+            if len(parts) < 2:
+                continue
+            key = parts[0]
+            val = "=".join(parts[1:])
+            if key == "selected":
+                state["selected"] = val
+            elif key == "args":
+                state["args"] = val
+            elif key == "stop_others":
+                state["stop_others"] = val == "1"
+    except Exception as e:
+        pass
+
+
+def save_settings():
+    try:
+        so = "1" if state["stop_others"] else "0"
+        write_file(SETTINGS, "selected=" + state["selected"] + "\nstop_others=" + so +
+                   "\nargs=" + state["args"] + "\n")
+    except Exception as e:
+        pass
+
+
+# ---------------------------------------------------------------- scripts
+def read_info(name):
+    """(description, supports clean exit) for a script, read from its file."""
+    desc = ""
+    clean = False
+    f = File(SCRIPT_DIR, name + ".py")
+    if not f.exists():
+        f = File(SCRIPT_DIR, name + ".pyj")
+    try:
+        for line in Files.readAllLines(f.toPath()):
+            s = str(line).strip()
+            if desc == "" and s.startswith("#"):
+                d = s.lstrip("#").strip()
+                if d != "" and not d.startswith("!"):
+                    desc = d
+            if "scripthome_link" in s:
+                clean = True
+    except Exception as e:
+        desc = "(couldn't read file)"
+    return (desc, clean)
+
+
+def refresh_scripts():
+    names = []
+    for f in SCRIPT_DIR.list():
+        f = str(f)
+        base = strip_ext(f)
+        if base is None or base.startswith("_") or base.lower() in EXCLUDE:
+            continue
+        if base not in names:
+            names.append(base)
+    # insertion sort, case-insensitive (Pyjinn has no sorted())
+    for i in range(1, len(names)):
+        j = i
+        while j > 0 and names[j - 1].lower() > names[j].lower():
+            tmp = names[j - 1]
+            names[j - 1] = names[j]
+            names[j] = tmp
+            j = j - 1
+    state["scripts"] = names
+    state["info"] = {}
+    for n in names:
+        state["info"][n] = read_info(n)
+    if state["selected"] not in names:
+        state["selected"] = names[0] if len(names) > 0 else ""
+
+
+# ---------------------------------------------------------------- jobs
+def job_name(j):
+    try:
+        c = str(j.command[0]).replace("\\", "")
+    except Exception as e:
+        return "?"
+    b = strip_ext(c)
+    return c if b is None else b
+
+
+def other_jobs():
+    out = []
+    for j in job_info():
+        if not j.self:
+            out.append(j)
+    return out
+
+
+def running_ids():
+    return [j.job_id for j in state["jobs"]]
+
+
+def queue_stop(ids):
+    for i in ids:
+        if i not in state["stop_queue"]:
+            state["stop_queue"].append(i)
+
+
+def process_actions(now):
+    """Runs queued stops one at a time (without blocking the game), then the start."""
+    ids = running_ids()
+    cur = state["stop_cur"]
+    if cur is not None:
+        name = cur["name"]
+        if cur["id"] not in ids:
+            quit_flag(cur["id"]).delete()
+            set_status(name + " stopped.")
+            state["stop_cur"] = None
+        elif now > cur["deadline"]:
+            execute("\\killjob " + str(cur["id"]))
+            release_keys()
+            quit_flag(cur["id"]).delete()
+            set_status(name + " killed (no clean exit).")
+            state["stop_cur"] = None
+            state["jobs_t"] = 0        # refresh the list right away
+        return
+    q = state["stop_queue"]
+    if len(q) > 0:
+        jid = q[0]
+        state["stop_queue"] = q[1:]
+        job = None
+        for j in state["jobs"]:
+            if j.job_id == jid:
+                job = j
+        if job is None:
+            return
+        name = job_name(job)
+        info = state["info"].get(name)
+        clean = info is not None and info[1]
+        if clean:
+            write_file(quit_flag(jid), "quit")
+            set_status("Asking " + name + " to exit...")
+            deadline = now + STOP_TIMEOUT
+        else:
+            deadline = now          # killed on the next pass
+        state["stop_cur"] = {"id": jid, "name": name, "deadline": deadline}
+        return
+    req = state["start_req"]
+    if req is not None:
+        state["start_req"] = None
+        cmd = "\\" + req[0]
+        if req[1] != "":
+            cmd = cmd + " " + req[1]
+        execute(cmd)
+        echo("[scriptHome] started " + req[0])
+        set_status("Started " + req[0] + ".")
+        state["jobs_t"] = 0
+
+
+def busy():
+    return (state["stop_cur"] is not None or len(state["stop_queue"]) > 0
+            or state["start_req"] is not None)
+
+
+# ---------------------------------------------------------------- entity target
+def short_type(t):
+    """'entity.minecraft.enderman' -> 'enderman'."""
+    p = str(t).split(".")
+    return p[len(p) - 1]
+
+
+def read_targets():
+    """Current GHOST_TYPE of each farm script (None if the file/line is missing)."""
+    out = {}
+    for name in FARM_SCRIPTS:
+        out[name] = None
+        f = File(SCRIPT_DIR, name + ".py")
+        if not f.exists():
+            continue
+        try:
+            for line in Files.readAllLines(f.toPath()):
+                s = str(line).strip()
+                if s.startswith("GHOST_TYPE") and "=" in s:
+                    parts = s.split('"')
+                    if len(parts) >= 3:
+                        out[name] = parts[1]
+                    break
+        except Exception as e:
+            pass
+    state["targets"] = out
+
+
+def write_targets(etype, label):
+    """Rewrite the GHOST_TYPE line in every farm script. Returns (changed, problems)."""
+    clean = label.replace('"', "").replace("\\", "")
+    new_line = ('GHOST_TYPE = "' + etype + '"   # mob to farm - set by scriptHome Entity target ('
+                + clean + ")")
+    changed = []
+    problems = []
+    for name in FARM_SCRIPTS:
+        f = File(SCRIPT_DIR, name + ".py")
+        if not f.exists():
+            problems.append(name + " not found")
+            continue
+        try:
+            lines = [str(l) for l in Files.readAllLines(f.toPath())]
+            hit = False
+            for i in range(len(lines)):
+                if lines[i].startswith("GHOST_TYPE") and "=" in lines[i]:
+                    lines[i] = new_line
+                    hit = True
+                    break
+            if not hit:
+                problems.append(name + " has no GHOST_TYPE line")
+                continue
+            w = FileWriter(f, UTF_8)        # the scripts are UTF-8 with \n line endings
+            w.write("\n".join(lines) + "\n")
+            w.close()
+            changed.append(name)
+        except Exception as e:
+            problems.append(name + ": " + str(e))
+    return (changed, problems)
+
+
+def tag_name(raw):
+    """'[Lv55] Zealot 13k/13k❤' -> 'Zealot' (drops level, health and symbols)."""
+    words = []
+    for w in str(raw).split(" "):
+        if w == "" or w.startswith("[") or "/" in w or "❤" in w:
+            continue
+        words.append(w)
+    s = " ".join(words).strip()
+    return s if s != "" else str(raw).strip()
+
+
+def scan_nearby():
+    """Entities loaded around the player, grouped by (nametag, type) with counts."""
+    level = mc.level
+    me = mc.player
+    if level is None or me is None:
+        state["nearby"] = []
+        return
+    px = me.getX()
+    py = me.getY()
+    pz = me.getZ()
+    mobs = []
+    stands = []
+    for e in level.entitiesForRendering():
+        if e == me:
+            continue
+        dx = e.getX() - px
+        dz = e.getZ() - pz
+        if dx * dx + dz * dz > NEARBY_RADIUS * NEARBY_RADIUS:
+            continue
+        t = str(e.getType().getDescriptionId())
+        if t == "entity.minecraft.armor_stand":
+            if e.hasCustomName():
+                stands.append((e.getX(), e.getY(), e.getZ(), e.getCustomName().getString()))
+            continue
+        mobs.append((e, t))
+    groups = {}
+    order = []
+    for pair in mobs:
+        e = pair[0]
+        t = pair[1]
+        ex = e.getX()
+        ey = e.getY()
+        ez = e.getZ()
+        label = ""
+        best = 1.0
+        for s in stands:
+            hx = s[0] - ex
+            hz = s[2] - ez
+            d = hx * hx + hz * hz
+            dy = s[1] - ey
+            if d < best and dy > -0.5 and dy < 4.5:
+                best = d
+                label = tag_name(s[3])
+        if label == "":
+            label = str(e.getType().getDescription().getString())
+        key = label + "|" + t
+        if key in groups:
+            groups[key] = groups[key] + 1
+        else:
+            groups[key] = 1
+            order.append((label, t))
+    state["nearby"] = [(p[0], p[1], groups[p[0] + "|" + p[1]]) for p in order]
+
+
+def load_all_types():
+    if len(state["all_types"]) > 0:
+        return
+    out = []
+    try:
+        for et in BuiltInRegistries.ENTITY_TYPE:
+            out.append((str(et.getDescription().getString()), str(et.getDescriptionId())))
+    except Exception as e:
+        pass
+    state["all_types"] = out
+
+
+def entity_entries():
+    """Filtered list for the page: (button text, label, entity type, section).
+    section: "near" (loaded around you), "sb" (SkyBlock mob table), "all" (every type)."""
+    q = state["search"].strip().lower()
+    out = []
+
+    def want(label, etype):
+        return q == "" or q in label.lower() or q in etype.lower()
+
+    for n in state["nearby"]:
+        if want(n[0], n[1]):
+            txt = n[0] + " (" + short_type(n[1]) + ")"
+            if n[2] > 1:
+                txt = txt + " x" + str(n[2])
+            out.append((txt, n[0], n[1], "near"))
+    for m in SKYBLOCK_MOBS:
+        etype = "entity.minecraft." + m[1]
+        if want(m[0], etype):
+            out.append((m[0] + " (" + m[1] + ")", m[0], etype, "sb"))
+    for v in state["all_types"]:
+        if want(v[0], v[1]):
+            out.append((v[0] + " (" + short_type(v[1]) + ")", v[0], v[1], "all"))
+    return out
+
+
+# ---------------------------------------------------------------- button actions
+def act_start():
+    name = state["selected"]
+    if name == "" or busy():
+        return
+    save_settings()
+    same = [j.job_id for j in state["jobs"] if job_name(j).lower() == name.lower()]
+    if state["stop_others"]:
+        queue_stop(running_ids())
+    elif len(same) > 0:
+        set_status(name + " is already running (use Restart).")
+        return
+    state["start_req"] = (name, state["args"].strip())
+    set_status("Starting " + name + "...")
+
+
+def act_stop():
+    name = state["selected"]
+    ids = [j.job_id for j in state["jobs"] if job_name(j).lower() == name.lower()]
+    if len(ids) == 0:
+        set_status(name + " isn't running.")
+        return
+    queue_stop(ids)
+
+
+def act_restart():
+    name = state["selected"]
+    if name == "" or busy():
+        return
+    save_settings()
+    queue_stop([j.job_id for j in state["jobs"] if job_name(j).lower() == name.lower()])
+    state["start_req"] = (name, state["args"].strip())
+    set_status("Restarting " + name + "...")
+
+
+def act_stop_all():
+    if len(state["jobs"]) == 0:
+        set_status("No scripts running.")
+        return
+    queue_stop(running_ids())
+
+
+def act_toggle_stop_others():
+    state["stop_others"] = not state["stop_others"]
+    save_settings()
+    rebuild()
+
+
+def act_toggle_dropdown():
+    state["dropdown"] = not state["dropdown"]
+    rebuild()
+
+
+def act_refresh():
+    refresh_scripts()
+    set_status("Found " + str(len(state["scripts"])) + " scripts.")
+    rebuild()
+
+
+def act_close():
+    mc.gui.setScreen(None)
+
+
+def act_entity_page():
+    state["page"] = "entity"
+    state["dropdown"] = False
+    state["ent_page"] = 0
+    state["ent_sel"] = None
+    state["focus_search"] = True
+    load_all_types()
+    scan_nearby()
+    read_targets()
+    set_status("Pick the mob to farm, then press Confirm.")
+    rebuild()
+
+
+def act_back():
+    state["page"] = "main"
+    state["search_box"] = None
+    set_status("Ready.")
+    rebuild()
+
+
+def act_rescan():
+    scan_nearby()
+    set_status("Found " + str(len(state["nearby"])) + " kinds of entities nearby.")
+    rebuild()
+
+
+def act_confirm():
+    sel = state["ent_sel"]
+    if sel is None:
+        set_status("Click an entity in the list first.")
+        return
+    res = write_targets(sel[1], sel[0])
+    changed = res[0]
+    problems = res[1]
+    read_targets()
+    msg = ""
+    if len(changed) > 0:
+        msg = " and ".join(changed) + " now target " + sel[0] + " (" + short_type(sel[1]) + ")."
+        running = [job_name(j) for j in state["jobs"] if job_name(j) in changed]
+        if len(running) > 0:
+            msg = msg + " Restart " + ", ".join(running) + " to apply."
+        echo("[scriptHome] " + msg)
+    if len(problems) > 0:
+        msg = (msg + " " if msg != "" else "") + "Problem: " + "; ".join(problems)
+    set_status(msg)
+    rebuild()
+
+
+def act_prev_page():
+    if state["ent_page"] > 0:
+        state["ent_page"] = state["ent_page"] - 1
+        rebuild()
+
+
+def act_next_page():
+    state["ent_page"] = state["ent_page"] + 1    # clamped in build
+    rebuild()
+
+
+def make_pick(label, etype):
+    def f():
+        state["ent_sel"] = (label, etype)
+        set_status("Selected " + label + " -> " + etype + ". Press Confirm to apply.")
+        rebuild()
+    return f
+
+
+def on_search(value):
+    v = str(value)
+    if v != state["search"]:
+        state["search"] = v
+        state["ent_page"] = 0
+        rebuild()
+
+
+def make_select(name):
+    def f():
+        state["selected"] = name
+        state["dropdown"] = False
+        save_settings()
+        rebuild()
+    return f
+
+
+def make_stop_job(jid):
+    def f():
+        queue_stop([jid])
+    return f
+
+
+def on_args(value):
+    state["args"] = str(value)
+
+
+# ---------------------------------------------------------------- screen
+def press(fn):
+    def cb(button):
+        try:
+            fn()
+        except Exception as e:
+            echo("[scriptHome] error: " + str(e))
+    return OnPress(cb)
+
+
+def rebuild():
+    state["built_size"] = ""      # the next tick lays everything out again
+
+
+def build():
+    scr = state["screen"]
+    ws = Screens.getWidgets(scr)
+    focused = scr.getFocused()
+    focus_args = state["args_box"] is not None and focused == state["args_box"]
+    focus_search = state["search_box"] is not None and focused == state["search_box"]
+    ws.clear()                    # also removes AlertScreen's own OK button
+    ours = []
+    state["ours"] = ours
+    state["args_box"] = None
+    state["search_box"] = None
+    state["status_w"] = None
+    font = mc.font
+    W = scr.width
+    H = scr.height
+    pw = min(340, W - 16)
+    x0 = int((W - pw) / 2)
+    y = max(6, int(H / 2) - 122)
+
+    def add(w):
+        ws.add(w)
+        ours.append(w)
+        return w
+
+    def button(label, x, by, w, fn, tip=None):
+        b = Button.builder(label, press(fn)).bounds(x, by, w, 20).build()
+        if tip is not None:
+            b.setTooltip(Tooltip.create(text(tip)))
+        return add(b)
+
+    def label(comp, x, ly, maxw=None):
+        sw = StringWidget(comp, font)
+        sw.setX(x)
+        sw.setY(ly)
+        if maxw is not None and sw.getWidth() > maxw:
+            sw.setMaxWidth(maxw)
+        return add(sw)
+
+    title_s = "scriptHome - Entity target" if state["page"] == "entity" else "scriptHome"
+    label(text(title_s, ChatFormatting.GOLD), int(W / 2 - font.width(title_s) / 2), y)
+    y = y + 14
+
+    if state["page"] == "entity":
+        # ---- Entity target page
+        tg = state["targets"]
+        parts = []
+        for name in FARM_SCRIPTS:
+            t = tg.get(name)
+            parts.append(name + ": " + (short_type(t) if t is not None else "?"))
+        label(text("Current target  " + "  |  ".join(parts), ChatFormatting.GRAY), x0, y, pw)
+        y = y + 12
+
+        sb = EditBox(font, x0, y, pw - 60, 20, text("Search"))
+        sb.setMaxLength(60)
+        sb.setValue(state["search"])
+        sb.setHint(text("Search entities (name or id)...", ChatFormatting.DARK_GRAY))
+        sb.setResponder(Consumer(on_search))
+        add(sb)
+        state["search_box"] = sb
+        if focus_search or state.get("focus_search"):
+            state["focus_search"] = False
+            scr.setFocused(sb)
+        button(text("Rescan"), x0 + pw - 56, y, 56, act_rescan,
+               "Look again for entities loaded around you")
+        y = y + 23
+
+        legend = text("aqua = near you   white = SkyBlock mob   gray = other entity type",
+                      ChatFormatting.DARK_GRAY)
+        label(legend, x0, y, pw)
+        y = y + 11
+
+        entries = entity_entries()
+        n = len(entries)
+        rows_fit = max(1, int((H - y - 64) / 22))
+        per = rows_fit * 2
+        pages = max(1, int((n + per - 1) / per))
+        if state["ent_page"] >= pages:
+            state["ent_page"] = pages - 1
+        start = state["ent_page"] * per
+        bw = int((pw - 4) / 2)
+        sel = state["ent_sel"]
+        if n == 0:
+            label(text("No entities match \"" + state["search"] + "\".", ChatFormatting.GRAY),
+                  x0 + 4, y + 6)
+        for i in range(min(per, n - start)):
+            en = entries[start + i]
+            r = int(i / 2)
+            c = i - r * 2
+            picked = sel is not None and sel[0] == en[1] and sel[1] == en[2]
+            if picked:
+                lab = text("> " + en[0] + " <", ChatFormatting.GREEN)
+            elif en[3] == "near":
+                lab = text(en[0], ChatFormatting.AQUA)
+            elif en[3] == "sb":
+                lab = text(en[0])
+            else:
+                lab = text(en[0], ChatFormatting.GRAY)
+            button(lab, x0 + c * (bw + 4), y + r * 22, bw, make_pick(en[1], en[2]), en[2])
+        y = y + rows_fit * 22 + 2
+
+        # pages
+        button(text("<"), x0, y, 20, act_prev_page, "Previous page")
+        pg = ("Page " + str(state["ent_page"] + 1) + "/" + str(pages) + "  (" + str(n)
+              + " entities)")
+        label(text(pg), int(W / 2 - font.width(pg) / 2), y + 6)
+        button(text(">"), x0 + pw - 20, y, 20, act_next_page, "Next page")
+        y = y + 24
+
+        state["status_w"] = label(text(state["status"], ChatFormatting.YELLOW), x0, y, pw)
+        y = y + 13
+        hw = int((pw - 4) / 2)
+        by = min(y, H - 22)
+        button(text("Back"), x0, by, hw, act_back, "Back to the main menu (nothing changes)")
+        button(text("Confirm", ChatFormatting.GREEN), x0 + hw + 4, by, hw, act_confirm,
+               "Set this entity as the target in " + " and ".join(FARM_SCRIPTS))
+        return
+
+    # row: dropdown | args | refresh
+    sel = state["selected"] if state["selected"] != "" else "(no scripts)"
+    arrow = " ▲" if state["dropdown"] else " ▼"
+    dw = pw - 164
+    button(text("Script: " + sel + arrow), x0, y, dw, act_toggle_dropdown,
+           "Choose which script to run")
+    eb = EditBox(font, x0 + dw + 4, y, 100, 20, text("Arguments"))
+    eb.setMaxLength(200)
+    eb.setValue(state["args"])
+    eb.setHint(text("arguments", ChatFormatting.DARK_GRAY))
+    eb.setResponder(Consumer(on_args))
+    eb.setTooltip(Tooltip.create(text("Optional arguments passed to the script")))
+    add(eb)
+    state["args_box"] = eb
+    if focus_args:
+        scr.setFocused(eb)
+    button(text("Refresh"), x0 + pw - 56, y, 56, act_refresh, "Re-scan the minescript folder")
+    y = y + 24
+
+    if state["dropdown"]:
+        # the open dropdown: every script as a button, in as many columns as needed
+        names = state["scripts"]
+        n = len(names)
+        if n == 0:
+            label(text("No scripts found in the minescript folder.", ChatFormatting.GRAY), x0, y + 4)
+            return
+        rows_fit = max(1, int((H - y - 8) / 22))
+        cols = max(1, int((n + rows_fit - 1) / rows_fit))
+        rows = int((n + cols - 1) / cols)
+        bw = int((pw - (cols - 1) * 4) / cols)
+        for i in range(n):
+            nm = names[i]
+            c = int(i / rows)
+            r = i - c * rows
+            if nm == state["selected"]:
+                lab = text("> " + nm + " <", ChatFormatting.GREEN)
+            else:
+                lab = text(nm)
+            info = state["info"].get(nm)
+            tip = info[0] if info is not None and info[0] != "" else None
+            button(lab, x0 + c * (bw + 4), y + r * 22, bw, make_select(nm), tip)
+        return
+
+    # description of the selected script
+    info = state["info"].get(state["selected"])
+    desc = info[0] if info is not None else ""
+    if info is not None and not info[1]:
+        desc = (desc + "  " if desc != "" else "") + "(no clean exit - Stop kills it)"
+    label(text(desc, ChatFormatting.GRAY), x0, y + 2, pw)
+    y = y + 16
+
+    # start / stop / restart
+    bw = int((pw - 8) / 3)
+    button(text("Start", ChatFormatting.GREEN), x0, y, bw, act_start,
+           "Start the selected script")
+    button(text("Stop", ChatFormatting.RED), x0 + bw + 4, y, bw, act_stop,
+           "Stop the selected script")
+    button(text("Restart"), x0 + 2 * (bw + 4), y, bw, act_restart,
+           "Stop and start the selected script again")
+    y = y + 24
+
+    so = "ON" if state["stop_others"] else "OFF"
+    button(text("Stop others: " + so), x0, y, bw, act_toggle_stop_others,
+           "When ON, Start stops every running script first")
+    button(text("Stop all"), x0 + bw + 4, y, bw, act_stop_all, "Stop every running script")
+    button(text("Entity target", ChatFormatting.AQUA), x0 + 2 * (bw + 4), y, bw,
+           act_entity_page, "Choose which mob ghostFarm and zealotFarm farm")
+    y = y + 28
+
+    # running scripts
+    label(text("Running scripts", ChatFormatting.WHITE), x0, y)
+    y = y + 12
+    jobs = state["jobs"]
+    room = max(1, min(MAX_JOB_ROWS, int((H - y - 50) / 22)))
+    if len(jobs) == 0:
+        label(text("(none)", ChatFormatting.DARK_GRAY), x0 + 4, y + 4)
+        y = y + 18
+    else:
+        shown = 0
+        for j in jobs:
+            if shown >= room:
+                break
+            args = ""
+            try:
+                for k in range(1, len(j.command)):
+                    args = args + " " + str(j.command[k])
+            except Exception as e:
+                pass
+            line = "[" + str(j.job_id) + "] " + job_name(j) + args + "  (" + str(j.status) + ")"
+            label(text(line), x0 + 4, y + 6, pw - 70)
+            button(text("Stop"), x0 + pw - 60, y, 60, make_stop_job(j.job_id))
+            y = y + 22
+            shown = shown + 1
+        if len(jobs) > shown:
+            label(text("+" + str(len(jobs) - shown) + " more", ChatFormatting.DARK_GRAY), x0 + 4, y + 2)
+            y = y + 12
+
+    # status line and Done
+    y = y + 4
+    state["status_w"] = label(text(state["status"], ChatFormatting.YELLOW), x0, y, pw)
+    y = y + 14
+    button(text("Done"), int(W / 2) - 50, min(y, H - 22), 100, act_close, "Close (Esc)")
+
+
+def open_screen():
+    state["want_open"] = False
+    refresh_scripts()
+    scr = AlertScreen(Runnable(act_close), text(""), text(""), text("Done"), True)
+    mc.gui.setScreen(scr)
+    state["screen"] = scr
+    state["dropdown"] = False
+    state["page"] = "main"
+    state["jobs_t"] = 0
+    rebuild()
+
+
+# ---------------------------------------------------------------- main loop
+def tick():
+    now = System.currentTimeMillis()
+
+    # another `\scriptHome` asked this (resident) copy to show the menu
+    if OPEN_FLAG.exists():
+        OPEN_FLAG.delete()
+        if state["screen"] is None:
+            state["want_open"] = True
+            state["open_req_t"] = now
+
+    # open once the chat box that ran \scriptHome has closed
+    if state["want_open"]:
+        if mc.gui.screen() is None or now - state["open_req_t"] > 1500:
+            open_screen()
+
+    # running jobs
+    if now - state["jobs_t"] >= JOBS_EVERY:
+        state["jobs_t"] = now
+        try:
+            jobs = other_jobs()
+        except Exception as e:
+            jobs = state["jobs"]
+        key = ",".join([str(j.job_id) + str(j.status) for j in jobs])
+        state["jobs"] = jobs
+        if key != state["jobs_key"]:
+            state["jobs_key"] = key
+            rebuild()
+
+    process_actions(now)
+
+    scr = state["screen"]
+    if scr is not None:
+        cur = mc.gui.screen()
+        if cur is None or not (cur == scr):
+            state["screen"] = None          # menu was closed (Esc, Done, or another screen)
+            state["args_box"] = None
+            state["status_w"] = None
+            save_settings()
+        else:
+            ws = Screens.getWidgets(scr)
+            size = str(scr.width) + "x" + str(scr.height)
+            ours = state["ours"]
+            wiped = len(ours) == 0 or not ws.contains(ours[0])   # window resize re-inits
+            if size != state["built_size"] or wiped:
+                state["built_size"] = size
+                build()
+
+    # nothing left to do: menu closed, no pending actions, no scripts started from here
+    if state["screen"] is None and not state["want_open"] and not busy():
+        children = [j for j in state["jobs"] if j.parent_job_id == state["my_id"]]
+        if len(children) == 0:
+            remove_event_listener(state["listener"])
+
+
+def main():
+    FLAG_DIR.mkdirs()
+    others = []
+    for j in job_info():
+        if j.self:
+            state["my_id"] = j.job_id
+        elif job_name(j).lower() == "scripthome":
+            others.append(j)
+    if len(others) > 0:
+        # a scriptHome is already running in the background (it's keeping scripts it
+        # started company) - ask it to open its menu instead of starting a second one
+        write_file(OPEN_FLAG, "open")
+        return
+    if OPEN_FLAG.exists():
+        OPEN_FLAG.delete()
+    load_settings()
+    state["want_open"] = True
+    state["open_req_t"] = System.currentTimeMillis()
+
+    def safe_tick():
+        try:
+            tick()
+        except Exception as e:
+            echo("[scriptHome] error: " + str(e))
+            remove_event_listener(state["listener"])
+
+    state["listener"] = set_interval(safe_tick, 50)
+
+
+main()
