@@ -14,7 +14,7 @@ from datetime import datetime
 
 from minescript import EventQueue, EventType, echo
 
-LOG_DIR = r"C:\Users\ththp\AppData\Roaming\.minecraft\minescript\chatLogs"
+LOG_DIR = r"C:\Users\_NAME_\AppData\Roaming\.minecraft\minescript\chatLogs"
 FILTER = None          # e.g. "[ghostFarm]" to only save lines containing that text
 
 
